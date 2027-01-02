@@ -4,7 +4,7 @@ const db = require('./db');
 const { hashPassword, verifyPassword, createSession, requireAuth } = require('./auth');
 
 const app = express();
-app.use(express.json({ limit: '50kb' }));
+app.use(express.json({ limit: '1mb' })); // Template pictures are sent as text, so this needs more room.
 
 // CORS: only the origins in CORS_ORIGIN (comma-separated) may call this API from a browser.
 const allowedOrigins = (process.env.CORS_ORIGIN || 'http://localhost:5173')
@@ -214,6 +214,50 @@ app.post('/api/public/invitations/:slug/rsvp', rateLimit(20, 10 * 60 * 1000), (r
     .run(invitation.id, guestName, response, guests);
 
   res.json({ ok: true, message: 'Thank you. Your reply has been saved.' });
+});
+
+// ---- Templates ----
+
+// Only accounts listed in the ADMIN_EMAILS setting (comma-separated) can add or delete templates.
+function requireAdmin(req, res, next) {
+  const admins = (process.env.ADMIN_EMAILS || '')
+    .split(',')
+    .map(e => e.trim().toLowerCase())
+    .filter(Boolean);
+  if (!admins.includes(req.user.email)) {
+    return res.status(403).json({ error: 'This account cannot manage templates.' });
+  }
+  next();
+}
+
+const TEMPLATE_FIELDS = 'id, name, description, color, image, created_at';
+
+app.get('/api/templates', (req, res) => {
+  const rows = db
+    .prepare(`SELECT ${TEMPLATE_FIELDS} FROM templates ORDER BY created_at DESC, id DESC`)
+    .all();
+  res.json(rows);
+});
+
+app.post('/api/templates', requireAuth, requireAdmin, (req, res) => {
+  const name = text(req.body.name, 80);
+  const description = text(req.body.description, 300);
+  const color = typeof req.body.color === 'string' ? req.body.color : '';
+  const image = typeof req.body.image === 'string' ? req.body.image : '';
+  if (!name) return res.status(400).json({ error: 'Enter a template name.' });
+  if (!/^#[0-9a-fA-F]{6}$/.test(color)) return res.status(400).json({ error: 'Choose a valid color.' });
+  if (!image.startsWith('data:image/')) return res.status(400).json({ error: 'Add a picture.' });
+  if (image.length > 700000) return res.status(413).json({ error: 'Picture is too large.' });
+
+  const info = db
+    .prepare('INSERT INTO templates (name, description, color, image) VALUES (?, ?, ?, ?)')
+    .run(name, description, color, image);
+  res.status(201).json(db.prepare(`SELECT ${TEMPLATE_FIELDS} FROM templates WHERE id = ?`).get(info.lastInsertRowid));
+});
+
+app.delete('/api/templates/:id', requireAuth, requireAdmin, (req, res) => {
+  db.prepare('DELETE FROM templates WHERE id = ?').run(Number(req.params.id));
+  res.status(204).end();
 });
 
 // ---- Errors ----
